@@ -119,6 +119,23 @@ executable. `cuttheflow doctor` reports what was found.
   not the layers underneath
 - fades, 13 effects, fade and dissolve transitions, text and shape clips
 
+**Preview playback**
+- **clean cuts between clips**: the next clip is primed up to 3 s ahead, the last
+  displayed frame is held while the incoming decoder starts (no black flash),
+  and drift correction only seeks a decoder that is actually playing, at most
+  once every 800 ms — never on every frame of a clip that is still starting
+- the playlist clock follows the decoded frame, not the other way round
+
+**Web import / export (no engine)**
+- import in the browser: real audio-track detection (silent videos are reported
+  as silent, audio-only `.mp4`/`.m4a` files become audio media), bytes copied
+  into IndexedDB so moving the source file never breaks the project
+- export to MP4 (H.264 + AAC), WebM (VP9 + Opus, VP8 when VP9 is unavailable —
+  the track header always matches the encoded bitstream) and MP3 (LAME)
+- MP3 only needs the audio: a missing or unreadable video clip cannot block it
+- every fallback is stated: undecodable audio, missing encoder, dropped audio —
+  never a silent loss
+
 **Studio**
 - French and English, dark and light themes
 - projects are JSON, media stays local
@@ -216,6 +233,19 @@ pixels (a 0.5 s dissolve reads `29,29,29` → `121,13,68` → `201,0,102`, i.e. 
 sources really mixed); browser export fidelity is PSNR **43.6 dB**, SSIM
 **0.996**. Each release binary is then checked on its own: `--version`,
 `--help`, `/api/health`, and the studio actually served.
+
+The cut playback was measured in Chrome on two adjacent clips (a 640×360 WebM
+followed by a 960×540 one trimmed to 12 s) with the incoming decoder delayed by
+450 ms: before the 2.7.6 fix the cut alternated frame/black every 33 ms for over
+a second; after it the preview passes straight from the first clip to the
+second with no black frame.
+
+Web import/export was exercised end to end on the static build in Chrome:
+silent WebM, WebM (VP8 + Opus) and MP4 (H.264 + AAC) imported, then exported to
+MP4, WebM (VP9, and VP8 with VP9 disabled) and MP3 — durations, dimensions, track
+headers (`V_VP8` / `V_VP9`, `A_OPUS`, `mp4a`), decoded audio RMS and sampled
+frame pixels all match the source. A project with a lost video clip still
+exports its MP3 track, and a silent clip exports without a false audio warning.
 
 **Local only.** The engine binds `127.0.0.1`, refuses any request whose `Host`
 is not `127.0.0.1` / `localhost` / `[::1]`, and rejects cross-origin writes. That

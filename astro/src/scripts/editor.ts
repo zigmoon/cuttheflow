@@ -144,6 +144,8 @@ class Editor implements TimelineHost {
   /** Médias dont le fichier n'est plus lisible : affichés, mais marqués. */
   private lostMedia = new Set<string>();
   private browserExport: AbortController | null = null;
+  /** URL du dernier fichier exporté dans le navigateur (révoquée avant la suivante). */
+  private exportResultUrl: string | null = null;
   private dropDepth = 0;
 
   // ── Historique (annuler / rétablir) ───────────────────────────────────
@@ -2465,8 +2467,18 @@ class Editor implements TimelineHost {
 
     const format = els.exportFormat.value as ExportFormat;
     const browserPath = this.mode === 'local' || needsBrowserRender(this.project);
-    if (!browserPath || format === 'mp3' || typeof VideoEncoder === 'undefined') {
+    if (!browserPath || format === 'mp3') {
       settle(false);
+      return;
+    }
+    if (typeof VideoEncoder === 'undefined') {
+      // Pas de WebCodecs du tout : le dire avant le clic plutôt qu'après.
+      settle(
+        true,
+        t(this.inApp ? 'export.encoderUnavailableApp' : 'export.browserUnsupported', {
+          format: format.toUpperCase(),
+        }),
+      );
       return;
     }
 
@@ -2546,7 +2558,10 @@ class Editor implements TimelineHost {
 
   /** Export sans moteur : rendu + encodage WebCodecs dans l'onglet courant. */
   private async startBrowserExport(project: Project): Promise<void> {
-    if (typeof VideoEncoder === 'undefined') {
+    // Le MP3 n'encode que du son (OfflineAudioContext + lamejs) : il ne dépend
+    // pas de WebCodecs VideoEncoder.
+    const audioOnly = project.export.format === 'mp3';
+    if (!audioOnly && typeof VideoEncoder === 'undefined') {
       // Dans l'application, conseiller « utilisez Chrome » n'aurait aucun sens :
       // la vraie solution est d'installer ffmpeg.
       this.exportFailed(
@@ -2600,10 +2615,14 @@ class Editor implements TimelineHost {
     els.startExportBtn.disabled = this.encoderBlocked;
     els.cancelExportBtn.hidden = true;
     els.exportProgress.hidden = true;
+    if (this.exportResultUrl) URL.revokeObjectURL(this.exportResultUrl);
     const url = URL.createObjectURL(result.blob);
+    this.exportResultUrl = url;
     const size = t('export.size', { n: (result.size_bytes / 1024 / 1024).toFixed(2) });
     const audioOnly = result.format === 'mp3';
-    const videoCodec = result.format === 'mp4' ? 'H.264' : 'VP9';
+    // Le libellé suit le codec réellement encodé : WebM bascule sur VP8 quand
+    // le moteur de rendu ne sait pas faire de VP9.
+    const videoCodec = result.video_codec ?? (result.format === 'mp4' ? 'H.264' : 'VP9');
     const audioCodec = result.format === 'mp4' ? 'AAC' : 'Opus';
     const codecs = `${videoCodec} + ${result.has_audio ? audioCodec : t('export.noAudio')}`;
     const details = audioOnly
@@ -2617,10 +2636,13 @@ class Editor implements TimelineHost {
           height: result.height,
         });
     const name = `${sanitizeFileName(this.project.name)}.${result.format}`;
-    const warning = result.audio_skipped > 0
-      ? `<div class="export-warn">${escapeHtml(
-          t('export.audioSkipped', { n: result.audio_skipped }),
-        )}</div>`
+    const warnings: string[] = [];
+    if (result.audio_skipped > 0) {
+      warnings.push(escapeHtml(t('export.audioSkipped', { n: result.audio_skipped })));
+    }
+    if (result.audio_dropped) warnings.push(escapeHtml(t('export.audioDropped')));
+    const warning = warnings.length
+      ? `<div class="export-warn">${warnings.join('<br />')}</div>`
       : '';
     els.exportResult.innerHTML = `
       <strong>${escapeHtml(t('export.done'))}</strong> — ${result.format.toUpperCase()}<br />
@@ -2633,6 +2655,8 @@ class Editor implements TimelineHost {
     this.toast(t('toast.exportDone'), 'ok');
     if (result.audio_skipped > 0) {
       this.toast(t('export.audioSkipped', { n: result.audio_skipped }), 'error');
+    } else if (result.audio_dropped) {
+      this.toast(t('export.audioDropped'), 'error');
     }
   }
 
@@ -2703,8 +2727,10 @@ class Editor implements TimelineHost {
   }
 
   private async cancelExport(): Promise<void> {
-    if (this.mode === 'local') {
-      this.browserExport?.abort();
+    // L'export navigateur peut aussi tourner en mode moteur (repli
+    // `needsBrowserRender`) : c'est l'AbortController qui dit quel export court.
+    if (this.browserExport) {
+      this.browserExport.abort();
       els.exportStage.textContent = t('export.canceling');
       return;
     }

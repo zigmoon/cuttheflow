@@ -46,6 +46,10 @@ export interface BrowserExportResult {
   has_audio: boolean;
   /** Clips dont la piste son n'a pas pu être décodée (0 = tout est là). */
   audio_skipped: number;
+  /** Codec vidéo réellement encodé (`H.264`, `VP9`, `VP8`), `null` en MP3. */
+  video_codec: string | null;
+  /** Du son était mixable, mais ce navigateur n'a pas su l'encoder : fichier muet. */
+  audio_dropped: boolean;
 }
 
 interface EncodedChunk {
@@ -147,6 +151,9 @@ class MediaSources {
   async prepare(project: Project): Promise<void> {
     const waits: Promise<void>[] = [];
     for (const track of project.tracks) {
+      // Une piste coupée n'est ni dessinée ni mixée : un média introuvable y
+      // dormait sans gêner, il ne doit pas faire échouer l'export.
+      if (track.muted) continue;
       for (const clip of track.clips) {
         if (clip.type === 'video') {
           const element = this.elementFor(clip);
@@ -154,21 +161,24 @@ class MediaSources {
           waits.push(
             new Promise<void>((resolve, reject) => {
               if (element.readyState >= 2) return resolve();
+              let timer = 0;
               const done = () => {
                 cleanup();
                 resolve();
               };
               const fail = () => {
                 cleanup();
-                reject(new Error(`vidéo illisible : ${clip.name}`));
+                const media = mediaById(project, clip.media);
+                reject(new Error(`vidéo illisible : ${media?.name || clip.name || 'média'}`));
               };
               const cleanup = () => {
+                window.clearTimeout(timer);
                 element.removeEventListener('loadeddata', done);
                 element.removeEventListener('error', fail);
               };
               element.addEventListener('loadeddata', done, { once: true });
               element.addEventListener('error', fail, { once: true });
-              setTimeout(done, 20_000);
+              timer = window.setTimeout(done, 20_000);
             }),
           );
         } else if (clip.type === 'image') {
@@ -193,7 +203,9 @@ class MediaSources {
     const target = Math.max(0, Math.min(seconds, Math.max(0, element.duration - 0.001)));
     if (Math.abs(element.currentTime - target) < 0.004) return;
     await new Promise<void>((resolve) => {
+      let timer = 0;
       const done = () => {
+        window.clearTimeout(timer);
         element.removeEventListener('seeked', done);
         resolve();
       };
@@ -205,7 +217,7 @@ class MediaSources {
         return;
       }
       // Certains navigateurs ne renvoient pas `seeked` sur une valeur inchangée.
-      setTimeout(done, 2500);
+      timer = window.setTimeout(done, 2500);
     });
   }
 
@@ -434,6 +446,9 @@ async function renderAudio(
       if (!wanted || !clip.media) continue;
       const media = mediaById(project, clip.media);
       if (!media) continue;
+      // Vidéo muette : il n'y a rien à décoder, et l'échec attendu de
+      // `decodeAudioData` ne doit pas être présenté comme une piste perdue.
+      if (clip.type === 'video' && !media.has_audio) continue;
 
       let buffer = decoded.get(media.id);
       if (buffer === undefined) {
@@ -704,6 +719,7 @@ export async function exportInBrowser(options: BrowserExportOptions): Promise<Br
   const { project, format, width, height, fps, onProgress } = options;
   const durationUs = timelineEnd(project);
   if (durationUs <= 0) throw new Error('timeline vide');
+  const audioOnly = format === 'mp3';
   const alive = () => {
     if (options.signal?.aborted) throw new Error('export annulé');
   };
@@ -717,7 +733,9 @@ export async function exportInBrowser(options: BrowserExportOptions): Promise<Br
   try {
     onProgress('audio', 1);
     alive();
-    await sources.prepare(exportProject);
+    // Un export MP3 ne lit que le son : inutile de charger les <video> et les
+    // images (et une vidéo introuvable ne doit pas faire échouer un MP3).
+    if (!audioOnly) await sources.prepare(exportProject);
 
     // ── Audio ───────────────────────────────────────────────────────────
     onProgress('audio', 5);
@@ -761,6 +779,8 @@ export async function exportInBrowser(options: BrowserExportOptions): Promise<Br
         audio_gain: audioGain,
         has_audio: true,
         audio_skipped: audioSkipped,
+        video_codec: null,
+        audio_dropped: false,
       };
     }
 
@@ -768,8 +788,12 @@ export async function exportInBrowser(options: BrowserExportOptions): Promise<Br
     const audioChunks: EncodedChunk[] = [];
     let aacDescription: ArrayBuffer | null = null;
     let opusHead: ArrayBuffer | null = null;
+    // Du son existe mais le navigateur ne sait pas l'encoder dans ce conteneur :
+    // l'image part quand même, mais l'absence de son est signalée dans le
+    // résultat au lieu de passer inaperçue.
+    let audioDropped = false;
 
-    if (audioBuffer && typeof AudioEncoder !== 'undefined') {
+    if (audioBuffer) {
       const audioCodec = format === 'webm' ? 'opus' : 'mp4a.40.2';
       const audioConfig: AudioEncoderConfig = {
         codec: audioCodec,
@@ -777,68 +801,75 @@ export async function exportInBrowser(options: BrowserExportOptions): Promise<Br
         sampleRate: SAMPLE_RATE,
         bitrate: format === 'webm' ? 128_000 : 192_000,
       };
-      try {
-        const support = await AudioEncoder.isConfigSupported(audioConfig);
-        if (support.supported) {
-          let failure: Error | null = null;
-          const encoder = new AudioEncoder({
-            output: (chunk, metadata) => {
-              const data = new Uint8Array(chunk.byteLength);
-              chunk.copyTo(data);
-              audioChunks.push({
-                data,
-                timestamp: chunk.timestamp,
-                duration: chunk.duration ?? 0,
-                isKey: true,
-              });
-              const description = metadata?.decoderConfig?.description;
-              if (description) {
-                if (format === 'webm' && !opusHead) opusHead = toArrayBuffer(description);
-                else if (format === 'mp4' && !aacDescription) {
-                  aacDescription = toArrayBuffer(description);
+      if (typeof AudioEncoder === 'undefined') {
+        audioDropped = true;
+      } else {
+        try {
+          const support = await AudioEncoder.isConfigSupported(audioConfig);
+          if (!support.supported) audioDropped = true;
+          if (support.supported) {
+            let failure: Error | null = null;
+            const encoder = new AudioEncoder({
+              output: (chunk, metadata) => {
+                const data = new Uint8Array(chunk.byteLength);
+                chunk.copyTo(data);
+                audioChunks.push({
+                  data,
+                  timestamp: chunk.timestamp,
+                  duration: chunk.duration ?? 0,
+                  isKey: true,
+                });
+                const description = metadata?.decoderConfig?.description;
+                if (description) {
+                  if (format === 'webm' && !opusHead) opusHead = toArrayBuffer(description);
+                  else if (format === 'mp4' && !aacDescription) {
+                    aacDescription = toArrayBuffer(description);
+                  }
                 }
-              }
-            },
-            error: (error) => {
-              failure = error instanceof Error ? error : new Error(String(error));
-            },
-          });
-          encoder.configure(audioConfig);
-
-          const left = audioBuffer.getChannelData(0);
-          const right =
-            audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : left;
-          const total = left.length;
-          const frameSize = 1024;
-          for (let offset = 0; offset < total; offset += frameSize) {
-            alive();
-            const count = Math.min(frameSize, total - offset);
-            const planar = new Float32Array(CHANNELS * frameSize);
-            planar.set(left.subarray(offset, offset + count), 0);
-            planar.set(right.subarray(offset, offset + count), frameSize);
-            const data = new AudioData({
-              format: 'f32-planar',
-              sampleRate: SAMPLE_RATE,
-              numberOfFrames: count,
-              numberOfChannels: CHANNELS,
-              timestamp: Math.round((offset / SAMPLE_RATE) * 1_000_000),
-              data: planar.buffer,
+              },
+              error: (error) => {
+                failure = error instanceof Error ? error : new Error(String(error));
+              },
             });
-            encoder.encode(data);
-            data.close();
-            if (encoder.encodeQueueSize > 16) {
-              await new Promise((resolve) => setTimeout(resolve, 0));
+            encoder.configure(audioConfig);
+
+            const left = audioBuffer.getChannelData(0);
+            const right =
+              audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : left;
+            const total = left.length;
+            const frameSize = 1024;
+            for (let offset = 0; offset < total; offset += frameSize) {
+              alive();
+              const count = Math.min(frameSize, total - offset);
+              const planar = new Float32Array(CHANNELS * frameSize);
+              planar.set(left.subarray(offset, offset + count), 0);
+              planar.set(right.subarray(offset, offset + count), frameSize);
+              const data = new AudioData({
+                format: 'f32-planar',
+                sampleRate: SAMPLE_RATE,
+                numberOfFrames: count,
+                numberOfChannels: CHANNELS,
+                timestamp: Math.round((offset / SAMPLE_RATE) * 1_000_000),
+                data: planar.buffer,
+              });
+              encoder.encode(data);
+              data.close();
+              if (encoder.encodeQueueSize > 16) {
+                await new Promise((resolve) => setTimeout(resolve, 0));
+              }
             }
+            await encoder.flush();
+            encoder.close();
+            if (failure) throw failure;
           }
-          await encoder.flush();
-          encoder.close();
-          if (failure) throw failure;
+        } catch {
+          // Le son ne doit jamais faire échouer l'image : on repart sans audio,
+          // mais le résultat le signale (`audio_dropped`).
+          audioChunks.length = 0;
+          aacDescription = null;
+          opusHead = null;
+          audioDropped = true;
         }
-      } catch {
-        // Le son ne doit jamais faire échouer l'image : on repart sans audio.
-        audioChunks.length = 0;
-        aacDescription = null;
-        opusHead = null;
       }
     }
     alive();
@@ -921,6 +952,8 @@ export async function exportInBrowser(options: BrowserExportOptions): Promise<Br
 
     // ── Muxage ──────────────────────────────────────────────────────────
     onProgress('mux', 96);
+    const isVp8 = codec.toLowerCase().startsWith('vp8');
+    const videoCodec = format === 'mp4' ? 'H.264' : isVp8 ? 'VP8' : 'VP9';
     let blob: Blob;
     if (format === 'webm') {
       blob = muxWebM({
@@ -934,6 +967,7 @@ export async function exportInBrowser(options: BrowserExportOptions): Promise<Br
         audioChunks,
         codecPrivate: null,
         opusHead,
+        codec: isVp8 ? 'vp8' : 'vp9',
       });
     } else {
       blob = muxMp4(
@@ -961,6 +995,8 @@ export async function exportInBrowser(options: BrowserExportOptions): Promise<Br
       audio_gain: audioGain,
       has_audio: audioChunks.length > 0,
       audio_skipped: audioSkipped,
+      video_codec: videoCodec,
+      audio_dropped: audioDropped && audioChunks.length === 0,
     };
   } finally {
     sources.dispose();

@@ -130,6 +130,9 @@ const WebMMuxer = (() => {
      * @param {Array} params.audioChunks - [{data: Uint8Array, timestamp: µs}]
      * @param {ArrayBuffer|null} params.codecPrivate - VP9 CodecPrivate (optional)
      * @param {ArrayBuffer|null} params.opusHead - Opus identification header
+     * @param {string} [params.codec] - 'vp9' (défaut) ou 'vp8' : l'identifiant
+     *   de piste DOIT correspondre au flux réellement encodé, sinon le fichier
+     *   est illisible (un flux VP8 annoncé V_VP9 ne se décode pas).
      * @returns {Blob}
      */
     function mux(params) {
@@ -137,8 +140,10 @@ const WebMMuxer = (() => {
             width, height, durationMs,
             sampleRate, channels,
             videoChunks, audioChunks,
-            codecPrivate, opusHead
+            codecPrivate, opusHead,
+            codec
         } = params;
+        const isVp8 = codec === 'vp8';
 
         const TIMESCALE_NS = 1000000; // 1ms timescale (standard WebM)
 
@@ -167,8 +172,8 @@ const WebMMuxer = (() => {
             ...uintElement(TRACK_NUMBER, 1),
             ...uintElement(TRACK_UID, 1),
             ...uintElement(TRACK_TYPE, 1), // video
-            ...stringElement(CODEC_ID, 'V_VP9'),
-            ...(codecPrivate ? element(CODEC_PRIVATE, Array.from(new Uint8Array(codecPrivate))) : []),
+            ...stringElement(CODEC_ID, isVp8 ? 'V_VP8' : 'V_VP9'),
+            ...(!isVp8 && codecPrivate ? element(CODEC_PRIVATE, Array.from(new Uint8Array(codecPrivate))) : []),
             ...element(VIDEO_ID, [
                 ...uintElement(PIXEL_WIDTH, width),
                 ...uintElement(PIXEL_HEIGHT, height)

@@ -391,6 +391,10 @@ const STRINGS: Record<string, Entry> = {
     en: '⚠︎ {n} audio track(s) could not be decoded here: the video is exported without them. AAC decoding needs a build with proprietary codecs; ffmpeg handles it on every machine.',
     fr: '⚠︎ {n} piste(s) audio non décodée(s) ici : la vidéo est exportée sans elles. Le décodage AAC exige une compilation avec codecs propriétaires ; ffmpeg le fait sur toutes les machines.',
   },
+  'export.audioDropped': {
+    en: '⚠︎ This browser cannot encode audio in this format: the file is exported without sound.',
+    fr: '⚠︎ Ce navigateur ne sait pas encoder l’audio dans ce format : le fichier est exporté sans son.',
+  },
   'export.sending': { en: 'Sending the timeline…', fr: 'Envoi de la timeline…' },
   'export.preparing': { en: 'Preparing…', fr: 'Préparation…' },
   'stage.queued': { en: 'Queued…', fr: 'En attente…' },

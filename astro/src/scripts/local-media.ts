@@ -166,7 +166,97 @@ async function probeImage(file: Blob): Promise<{ width: number; height: number }
   }
 }
 
-async function probeVideo(file: Blob): Promise<{ durationUs: number; width: number; height: number }> {
+const AUDIO_CODEC_IDS = ['A_OPUS', 'A_VORBIS', 'A_AAC', 'A_MPEG', 'A_FLAC', 'A_PCM', 'A_AC3', 'A_EAC3'];
+const AUDIO_SAMPLE_ENTRIES = ['mp4a', 'aac ', 'ac-3', 'ec-3', 'Opus', 'fLaC', 'alac', '.mp3', 'mp3 ', 'samr', 'sowt', 'twos', 'lpcm'];
+
+function containsAscii(bytes: Uint8Array, needles: string[]): boolean {
+  const encoder = new TextEncoder();
+  for (const needle of needles) {
+    const pattern = encoder.encode(needle);
+    scan: for (let index = 0; index <= bytes.length - pattern.length; index += 1) {
+      for (let offset = 0; offset < pattern.length; offset += 1) {
+        if (bytes[index + offset] !== pattern[offset]) continue scan;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Boîte `moov` d'un MP4/MOV, lue par tranches : un gros fichier n'est pas relu en entier. */
+async function mp4Moov(file: Blob): Promise<Blob | null> {
+  let offset = 0;
+  for (let guard = 0; guard < 64 && offset + 8 <= file.size; guard += 1) {
+    const header = new Uint8Array(await file.slice(offset, offset + 16).arrayBuffer());
+    if (header.length < 8) return null;
+    const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
+    let size = view.getUint32(0);
+    let headerSize = 8;
+    if (size === 1) {
+      if (header.length < 16) return null;
+      size = Number(view.getBigUint64(8));
+      headerSize = 16;
+    } else if (size === 0) {
+      size = file.size - offset;
+    }
+    const type = String.fromCharCode(header[4], header[5], header[6], header[7]);
+    if (size < headerSize) return null;
+    if (type === 'moov') return file.slice(offset + headerSize, offset + size);
+    offset += size;
+  }
+  return null;
+}
+
+/**
+ * Présence d'une piste audio lue dans le conteneur lui-même.
+ *
+ * `null` : conteneur non reconnu (ou illisible), on ne conclut rien.
+ */
+async function sniffContainerAudio(file: Blob): Promise<boolean | null> {
+  try {
+    const head = new Uint8Array(await file.slice(0, 64 * 1024).arrayBuffer());
+    // EBML/WebM : l'élément Tracks précède toujours les clusters.
+    if (head.length >= 4 && head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) {
+      return containsAscii(head, AUDIO_CODEC_IDS);
+    }
+    // ISO-BMFF (MP4/MOV) : `ftyp` en tête, puis les entrées d'échantillons
+    // audio se trouvent dans `moov` (souvent rejeté en fin de fichier).
+    if (head.length >= 12 && head[4] === 0x66 && head[5] === 0x74 && head[6] === 0x79 && head[7] === 0x70) {
+      const moov = await mp4Moov(file);
+      if (!moov) return null;
+      return containsAscii(new Uint8Array(await moov.arrayBuffer()), AUDIO_SAMPLE_ENTRIES);
+    }
+  } catch {
+    // fichier impossible à relire : on ne conclut rien
+  }
+  return null;
+}
+
+/**
+ * Vrai si le fichier porte une piste audio.
+ *
+ * Aucune propriété n'est exposée partout : Firefox fournit `mozHasAudio`,
+ * Chrome ne remplit `webkitAudioDecodedByteCount` qu'après avoir décodé du son
+ * — et `preload = 'metadata'` n'en décode pas. Dans le doute on interroge le
+ * conteneur, pour ne pas confondre « fichier muet » (pas de piste) et « son
+ * indécodable par ce navigateur » (piste présente, codec absent).
+ */
+async function detectHasAudio(video: HTMLVideoElement, file: Blob): Promise<boolean> {
+  const element = video as HTMLVideoElement & {
+    mozHasAudio?: boolean;
+    webkitAudioDecodedByteCount?: number;
+    audioTracks?: { length: number };
+  };
+  if (typeof element.mozHasAudio === 'boolean') return element.mozHasAudio;
+  if (element.audioTracks) return element.audioTracks.length > 0;
+  if (typeof element.webkitAudioDecodedByteCount === 'number' && element.webkitAudioDecodedByteCount > 0) {
+    return true;
+  }
+  const sniffed = await sniffContainerAudio(file);
+  return sniffed ?? true;
+}
+
+async function probeVideo(file: Blob): Promise<{ durationUs: number; width: number; height: number; hasAudio: boolean }> {
   const url = URL.createObjectURL(file);
   const video = document.createElement('video');
   video.preload = 'metadata';
@@ -175,10 +265,12 @@ async function probeVideo(file: Blob): Promise<{ durationUs: number; width: numb
   video.src = url;
   try {
     await ready;
+    const hasAudio = await detectHasAudio(video, file);
     return {
       durationUs: Math.round((Number.isFinite(video.duration) ? video.duration : 0) * 1_000_000),
       width: video.videoWidth,
       height: video.videoHeight,
+      hasAudio,
     };
   } finally {
     URL.revokeObjectURL(url);
@@ -284,7 +376,19 @@ export async function probeLocal(file: File, id: string): Promise<Media> {
     const { durationUs, sampleRate, channels } = await probeAudio(file);
     return { ...base, duration_us: durationUs, sample_rate: sampleRate, channels };
   }
-  const { durationUs, width, height } = await probeVideo(file);
+  const { durationUs, width, height, hasAudio } = await probeVideo(file);
   if (!durationUs) throw new Error(`${file.name} : durée illisible`);
-  return { ...base, duration_us: durationUs, width, height };
+  if (!width || !height) {
+    // Aucune image (M4A renommé en .mp4, flux audio seul) : c'est un média audio.
+    const audio = await probeAudio(file);
+    return {
+      ...base,
+      kind: 'audio',
+      duration_us: audio.durationUs || durationUs,
+      sample_rate: audio.sampleRate,
+      channels: audio.channels,
+      has_audio: true,
+    };
+  }
+  return { ...base, duration_us: durationUs, width, height, has_audio: hasAudio };
 }

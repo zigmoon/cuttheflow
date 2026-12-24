@@ -28,8 +28,26 @@ const MAX_PREVIEW_WIDTH = 1440;
  * un `currentTime` = décodage interrompu = saccade).
  */
 const DRIFT_SECONDS = 0.06;
-/** Fenêtre de pré-roulage : les clips à venir sont chargés et positionnés. */
-const PREROLL_US = 900_000;
+/**
+ * Fenêtre de pré-roulage : les clips à venir sont chargés et positionnés.
+ *
+ * 0,9 s ne laissait pas le temps au décodeur du clip suivant de décoder sa
+ * première image sur un gros fichier : la coupe arrivait avant, et la seconde
+ * séquence démarrait sur un écran noir puis des à-coups. 3 s couvre un
+ * démarrage de décodeur lent sans précharger tout le montage.
+ */
+const PREROLL_US = 3_000_000;
+/**
+ * Grâce accordée à un clip qui vient de démarrer avant de corriger sa dérive,
+ * et intervalle minimal entre deux recalages forcés du même clip.
+ *
+ * Pendant ce temps, `syncAudio` ne touche plus à `currentTime` : un seek
+ * interrompt le décodage, et en redemander un à chaque image tant que le
+ * clip entrant n'avait pas démarré produisait un stroboscope (image/noir en
+ * boucle) exactement à la coupe.
+ */
+const STARTUP_GRACE_MS = 600;
+const RESEEK_INTERVAL_MS = 800;
 /**
  * Nombre de décodeurs vivants simultanément. Au-delà, les éléments des clips
  * inactifs les plus éloignés de la tête de lecture sont libérés : un montage
@@ -62,6 +80,10 @@ export class Preview {
   private started = new Set<string>();
   /** Position de pré-roulage déjà posée, par clip. */
   private primed = new Map<string, number>();
+  /** Instant (performance.now) où la lecture du clip a été demandée. */
+  private startedAt = new Map<string, number>();
+  /** Dernier recalage forcé par clip, pour ne pas en redemander à chaque image. */
+  private lastSeek = new Map<string, number>();
   private lastWarm = 0;
 
   timeUs = 0;
@@ -156,6 +178,8 @@ export class Preview {
         this.videos.delete(id);
         this.started.delete(id);
         this.primed.delete(id);
+        this.startedAt.delete(id);
+        this.lastSeek.delete(id);
       }
     }
     for (const [id, element] of this.audios) {
@@ -164,6 +188,8 @@ export class Preview {
         element.remove();
         this.audios.delete(id);
         this.started.delete(id);
+        this.startedAt.delete(id);
+        this.lastSeek.delete(id);
       }
     }
     for (const id of [...this.images.keys()]) {
@@ -249,9 +275,37 @@ export class Preview {
     return Math.min(1, Math.max(0, gain));
   }
 
+  /**
+   * Vrai si chaque calque visuel actif a une image décodée à peindre.
+   *
+   * Sert à retenir la dernière image au lieu de repeindre le fond noir pendant
+   * que le décodeur du clip entrant démarre (juste après une coupe).
+   */
+  private activeVisualsReady(): boolean {
+    for (const track of this.project.tracks) {
+      if (track.muted) continue;
+      for (const clip of track.clips) {
+        if (clip.type !== 'video' && clip.type !== 'image') continue;
+        if (!this.renderer.isActive(clip, this.timeUs)) continue;
+        if (clip.type === 'video') {
+          const element = this.videoFor(clip);
+          if (!element || element.readyState < 2 || !element.videoWidth) return false;
+        } else {
+          const element = this.imageFor(clip);
+          if (!element || !element.complete || !element.naturalWidth) return false;
+        }
+      }
+    }
+    return true;
+  }
+
   /** Compose l'image courante : même rendu que l'export (voir `render.ts`). */
   draw(): void {
     if (this.canvas.width < 2 || this.canvas.height < 2) return;
+    // Pendant la lecture, une coupe ne doit pas produire de flash noir : tant
+    // qu'un calque visuel actif n'a pas d'image prête, on ne repeint pas et
+    // l'écran garde la dernière image affichée.
+    if (this.playing && !this.activeVisualsReady()) return;
     this.renderer.drawFrame(this.ctx, this.timeUs, (clip) => {
       if (clip.type === 'video') {
         const element = this.videoFor(clip);
@@ -267,17 +321,43 @@ export class Preview {
     });
   }
 
-  /** Positionne un élément média dès que sa durée est connue. */
+  /**
+   * Positionne un élément média dès que sa durée est connue.
+   *
+   * Un seul écouteur `loadedmetadata` à la fois, et il applique la DERNIÈRE
+   * cible demandée : avant, chaque passage pendant le chargement empilait un
+   * écouteur et l'élément recevait tous les seeks d'un coup au début.
+   */
   private seekElement(element: HTMLMediaElement, seconds: number): void {
+    const target = Math.max(0, seconds);
+    const media = element as HTMLMediaElement & {
+      _ctfSeekTarget?: number | null;
+      _ctfSeekPending?: boolean;
+    };
     const apply = () => {
       try {
-        element.currentTime = Math.max(0, seconds);
+        element.currentTime = target;
       } catch {
         // pas encore prêt : le prochain passage réessaiera
       }
     };
-    if (element.readyState >= 1) apply();
-    else element.addEventListener('loadedmetadata', apply, { once: true });
+    if (element.readyState >= 1) {
+      apply();
+      return;
+    }
+    media._ctfSeekTarget = target;
+    if (media._ctfSeekPending) return;
+    media._ctfSeekPending = true;
+    element.addEventListener('loadedmetadata', () => {
+      media._ctfSeekPending = false;
+      const pending = media._ctfSeekTarget;
+      if (pending == null) return;
+      try {
+        element.currentTime = Math.max(0, pending);
+      } catch {
+        // ignoré
+      }
+    }, { once: true });
   }
 
   /**
@@ -339,6 +419,8 @@ export class Preview {
       entry.element.remove();
       this.videos.delete(entry.id);
       this.primed.delete(entry.id);
+      this.startedAt.delete(entry.id);
+      this.lastSeek.delete(entry.id);
     }
   }
 
@@ -385,6 +467,7 @@ export class Preview {
 
   /** Recale tous les éléments audio/vidéo actifs. */
   private syncAudio(): void {
+    const now = performance.now();
     for (const track of this.project.tracks) {
       for (const clip of track.clips) {
         // Texte et formes n'ont aucun élément média : les ignorer avant tout
@@ -402,6 +485,8 @@ export class Preview {
         if (!active) {
           if (existing && !existing.paused) existing.pause();
           this.started.delete(clip.id);
+          this.startedAt.delete(clip.id);
+          this.lastSeek.delete(clip.id);
           continue;
         }
         const element =
@@ -420,7 +505,10 @@ export class Preview {
         // Écrire `volume`/`muted` à chaque image force un recalcul côté média :
         // on ne le fait que lorsque la valeur change réellement.
         const syncKey = `${muted ? 1 : 0}:${gain.toFixed(3)}`;
-        const cached = element as HTMLMediaElement & { _ctfSyncKey?: string };
+        const cached = element as HTMLMediaElement & {
+          _ctfSyncKey?: string;
+          _ctfSeekTarget?: number | null;
+        };
         if (cached._ctfSyncKey !== syncKey) {
           cached._ctfSyncKey = syncKey;
           element.muted = muted;
@@ -435,20 +523,52 @@ export class Preview {
             // ignoré
           }
         }
-        // Amorçage : au premier passage sur le clip on se cale EXACTEMENT sur
-        // la source, puis on ne corrige que lorsque la dérive devient audible.
-        // Avant, la lecture démarrait à la position laissée par le clip
-        // précédent et le recalage n'arrivait qu'après 180 ms de décalage.
         const firstStart = !this.started.has(clip.id);
-        if (firstStart || Math.abs(element.currentTime - desired) > DRIFT_SECONDS) {
-          this.seekElement(element, desired);
+        if (!this.playing) {
+          // En pause, chaque mouvement de la tête de lecture doit se voir :
+          // on se recale immédiatement.
+          if (firstStart || Math.abs(element.currentTime - desired) > DRIFT_SECONDS) {
+            this.seekElement(element, desired);
+          }
           if (firstStart) this.started.add(clip.id);
+          if (!element.paused) element.pause();
+          continue;
         }
-        if (this.playing) {
+        if (firstStart) {
+          // Amorçage : calage exact une seule fois. Ensuite, plus aucun seek
+          // tant que le décodeur n'a pas réellement démarré : avant, le
+          // moindre écart déclenchait un `currentTime` à chaque image pendant
+          // le buffering, et la coupe partait en stroboscope (image/noir en
+          // boucle) sur tout clip entrant.
+          this.started.add(clip.id);
+          this.startedAt.set(clip.id, now);
+          if (Math.abs(element.currentTime - desired) > 0.25) {
+            this.seekElement(element, desired);
+          }
           if (element.paused) void element.play().catch(() => {});
-        } else if (!element.paused) {
-          element.pause();
+          continue;
         }
+        // Métadonnées pas encore là : la cible suit la tête de lecture,
+        // l'écouteur unique de `seekElement` posera la bonne position.
+        if (element.readyState < 1 && cached._ctfSeekTarget != null) {
+          cached._ctfSeekTarget = desired;
+        }
+        // Dérive : on ne corrige qu'un décodeur qui joue vraiment
+        // (`readyState >= 3`), après la grâce de démarrage et au plus une fois
+        // toutes les 800 ms — chaque seek interrompt le décodage.
+        const startedAt = this.startedAt.get(clip.id) ?? 0;
+        const lastSeek = this.lastSeek.get(clip.id) ?? 0;
+        if (
+          Math.abs(element.currentTime - desired) > DRIFT_SECONDS &&
+          now - startedAt > STARTUP_GRACE_MS &&
+          element.readyState >= 3 &&
+          element.currentTime > 0 &&
+          now - lastSeek > RESEEK_INTERVAL_MS
+        ) {
+          this.lastSeek.set(clip.id, now);
+          this.seekElement(element, desired);
+        }
+        if (element.paused) void element.play().catch(() => {});
       }
     }
   }
@@ -497,6 +617,8 @@ export class Preview {
     // la première image est déjà décodée, le son démarre au bon endroit.
     this.started.clear();
     this.primed.clear();
+    this.startedAt.clear();
+    this.lastSeek.clear();
     this.warmUpcoming(true);
     this.syncAudio();
     this.draw();
@@ -512,6 +634,8 @@ export class Preview {
     cancelAnimationFrame(this.frame);
     this.pauseAll();
     this.started.clear();
+    this.startedAt.clear();
+    this.lastSeek.clear();
     if (wasPlaying) this.callbacks.onPlayState(false);
     this.draw();
   }
@@ -536,6 +660,8 @@ export class Preview {
     this.pauseAll();
     this.started.clear();
     this.primed.clear();
+    this.startedAt.clear();
+    this.lastSeek.clear();
     this.syncAudio();
     this.warmUpcoming(true);
     this.draw();
@@ -549,6 +675,8 @@ export class Preview {
     // Un clip déplacé ou rogné change sa position de départ : la pré-roulage
     // doit se refaire, sinon le décodeur attend une coupe qui a bougé.
     this.primed.clear();
+    this.startedAt.clear();
+    this.lastSeek.clear();
     this.warmUpcoming(true);
     this.draw();
   }
@@ -558,6 +686,8 @@ export class Preview {
     this.pauseAll();
     this.started.clear();
     this.primed.clear();
+    this.startedAt.clear();
+    this.lastSeek.clear();
     for (const element of [...this.videos.values(), ...this.audios.values()]) {
       try {
         element.removeAttribute('src');

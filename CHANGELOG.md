@@ -7,6 +7,103 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [CUT THE FLOW 2 — studio web 2.7.6 / moteur 0.10.3] - 2026-12-22
+
+### 🐛 Corrigé — la coupe entre deux séquences faisait un noir et un stroboscope
+
+En lecture, au passage d'un clip au suivant dans l'aperçu, la seconde séquence
+redémarrait en boucle : une image, du noir, une image, du noir… à chaque image
+affichée, comme un stroboscope, et la vidéo entrante avait toutes les peines du
+monde à démarrer.
+
+Cause : `syncAudio()` (aperçu) recalait `currentTime` dès que l'écart à la
+position attendue dépassait 60 ms. Tant que le décodeur du clip entrant n'avait
+pas démarré (décodage de la première image, buffering), son `currentTime`
+restait sur la position de pré-roulage : l'écart dépassait le seuil à **chaque
+image** de la boucle `requestAnimationFrame`, et chaque seek interrompait le
+décodage — la lecture ne partait jamais. Trois défauts se cumulaient :
+
+- `seekElement()` empilait un écouteur `loadedmetadata` à chaque passage :
+  l'élément recevait tous les seeks d'un coup à l'arrivée des métadonnées ;
+- la fenêtre de pré-roulage de 0,9 s était trop courte pour laisser décoder la
+  première image d'une grosse séquence avant la coupe ;
+- quand la vidéo entrante n'avait pas encore d'image prête, `draw()` repeignait
+  le fond noir à la place de la dernière image affichée.
+
+Correctifs :
+
+- amorçage en deux temps : calage exact une seule fois au premier passage, puis
+  **aucun seek** pendant 600 ms de grâce et uniquement sur un décodeur qui joue
+  vraiment (`readyState >= 3`, `currentTime > 0`) ; les corrections de dérive
+  sont espacées de 800 ms ;
+- pré-roulage porté à 3 s et un seul écouteur `loadedmetadata` par élément, qui
+  applique la dernière cible demandée ;
+- pendant la lecture, si un calque visuel actif n'a pas d'image décodée, la
+  dernière image affichée est **conservée** au lieu d'un flash noir.
+
+Vérifié dans Chrome avec deux vidéos adjacentes (WebM 640×360 puis 960×540
+rognée à 12 s) : avant le correctif, en simulant un démarrage lent du décodeur
+entrant, la coupe produisait une alternance image/noir toutes les 33 ms pendant
+plus d'une seconde ; après, elle passe directement de la première à la seconde
+séquence, sans image noire ni à-coup.
+
+### 🐛 Corrigé — export WebM : un flux VP8 était annoncé comme VP9
+
+Quand le moteur de rendu ne sait pas encoder en VP9, l'interface bascule sur VP8
+(`pickVideoConfig`). Le muxeur, lui, écrivait toujours `V_VP9` dans l'en-tête de
+la piste : le fichier .webm produit contenait des images VP8 sous une piste
+annoncée VP9, donc illisible, et le dialogue affichait « VP9 » quoi qu'il arrive.
+Le muxeur reçoit maintenant le codec réellement encodé (`V_VP8` ou `V_VP9`) et
+le résultat affiche le codec exact. Reproduit en désactivant VP9 dans Chrome :
+fichier `V_VP9` avant, `V_VP8` après, image décodée conforme (pixel rouge du
+clip source retrouvé à l'identique).
+
+### 🐛 Corrigé — export MP3 : échouait dès qu'une vidéo du montage était introuvable
+
+`exportInBrowser` préparait toutes les sources vidéo et images avant de mixer,
+même pour un export MP3, qui n'a besoin que du son : une vidéo perdue ou
+illisible faisait échouer l'export (« vidéo illisible ») alors que le son était
+disponible. Le MP3 ne charge plus que l'audio, et ne dépend plus de WebCodecs
+(`VideoEncoder`) pour s'exporter. Vérifié : projet avec une vidéo manquante plus
+une piste son → MP3 produit, 2,04 s, signal présent.
+
+### 🐛 Corrigé — « piste audio non décodée » annoncé à tort sur une vidéo muette
+
+Une vidéo sans piste son déclenchait l'avertissement « N piste(s) audio non
+décodée(s) », avec le conseil sur les codecs propriétaires — alors qu'il n'y
+avait rien à décoder. En mode navigateur, `has_audio` était vrai pour toute
+vidéo ; le sondage lit désormais la présence réelle d'une piste son (propriétés
+du navigateur quand elles existent, sinon en-tête du conteneur : élément Tracks
+d'EBML, `moov` d'MP4 par tranches) et l'export ignore les vidéos muettes.
+Vérifié : deux WebM silencieux importés → `has_audio: false`, export MP4 sans
+avertissement ; WebM et MP4 avec son → `has_audio: true` et audio présent dans
+le fichier exporté.
+
+### 🐛 Corrigé — divers garde-fous d'export et d'import web
+
+- un fichier audio seul renommé en `.mp4` (M4A, etc.) était importé comme vidéo
+  0×0 (aperçu noir) : sans dimension vidéo, il est classé en média audio ;
+- « Annuler » pendant un export navigateur en mode moteur n'arrêtait rien :
+  c'est désormais l'`AbortController` de l'export en cours qui décide ;
+- si le navigateur n'a pas d'encodeur audio pour le conteneur choisi (AAC/Opus),
+  le fichier partait sans son sans le dire : le résultat porte un avertissement
+  « ce navigateur ne sait pas encoder l'audio dans ce format » ;
+- un navigateur sans WebCodecs voit le bouton d'export grisé avec la raison
+  affichée avant clic, au lieu d'échouer après ;
+- les pistes coupées (muettes) n'empêchent plus l'export si un de leurs médias
+  est introuvable ;
+- l'URL du fichier exporté est révoquée avant l'export suivant, et les
+  échéances de `seek()` / `prepare()` sont annulées dès que l'évènement arrive.
+
+Vérifié de bout en bout dans Chrome, sur le build statique : import de WebM
+silencieux, WebM avec Opus et MP4 avec AAC ; exports MP4 (H.264 + AAC), WebM
+(VP9 + Opus, et VP8 forcé), MP3 — durées, dimensions, présence d'audio (RMS) et
+pixels des images contrôlés sur les fichiers produits.
+
+Service worker : ctf2-v18.
+
+---
+
 ## [CUT THE FLOW 2 — studio web 2.7.5 / moteur 0.10.3] - 2026-11-01
 
 ### 🔒 Sécurité — une page web pouvait lire vos médias (DNS rebinding)

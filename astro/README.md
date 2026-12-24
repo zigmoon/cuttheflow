@@ -129,8 +129,9 @@ Un `?api=http://127.0.0.1:7317` force le mode moteur.
   intensité ; un effet reste dans son clip ;
 - **transitions** entre clips adjacents d'une même piste : fondu depuis le fond
   ou fondu enchaîné, avec affichage des marges disponibles ;
-- preview temps réel avec audio (recalage au-delà de 180 ms de dérive), zoom et
-  ajustement à la fenêtre ;
+- preview temps réel avec audio : pré-roulage 3 s, recalage au-delà de 60 ms de
+  dérive sur un décodeur qui joue vraiment (jamais pendant le démarrage d'un
+  clip), dernière image conservée à la coupe, zoom et ajustement à la fenêtre ;
 - enregistrement local automatique, ouverture/export de projet `.ctf.json` ;
 - export MP4 / WebM / MP3 avec avancement, annulation et téléchargement ;
 - panneaux escamotables, timeline redimensionnable, thème clair/sombre.
