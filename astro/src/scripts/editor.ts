@@ -633,8 +633,9 @@ class Editor implements TimelineHost {
       }
       const media = mediaById(this.project, mediaId);
       if (!media) return;
-      // Clic sur une carte : le média se pose au playhead sur une piste libre,
-      // sinon une piste s'ouvre (jamais « à la fin » de la dernière séquence).
+      // Clic sur une carte : c'est le geste « insérer » (l'import seul ne pose
+      // plus rien). Le média se pose au playhead sur une piste libre, sinon une
+      // piste s'ouvre (jamais « à la fin » de la dernière séquence).
       this.addMediaToTrack(media.id, null, this.timeUs);
     });
     els.mediaList.addEventListener('dragstart', (event) => {
@@ -996,9 +997,10 @@ class Editor implements TimelineHost {
         } else {
           this.project.media.push(media);
         }
-        // L'import pose le média au playhead sur une piste libre ; si la piste
-        // compatible est déjà occupée à cet instant, `addMediaToTrack` en ouvre une.
-        this.addMediaToTrack(effective.id, null, this.timeUs);
+        // L'import ne pose PLUS le média sur la timeline : il rejoint seulement
+        // la médiathèque. C'est le clic sur la carte (ou le glisser-déposer sur
+        // une piste) qui l'insère au playhead — l'utilisateur garde le contrôle
+        // de l'endroit et du moment.
         this.toast(t('toast.imported', { name: effective.name }), 'ok');
       } catch (error) {
         const message = (error as Error).message;
@@ -1011,6 +1013,7 @@ class Editor implements TimelineHost {
       }
     }
     this.renderMediaList();
+    this.saveSoon();
     this.setStatus(t('status.ready'));
   }
 
@@ -1163,7 +1166,7 @@ class Editor implements TimelineHost {
 
   // ── Pistes et clips ─────────────────────────────────────────────────
 
-  private addTrack(kind: TrackKind, index = this.project.tracks.length): Track {
+  addTrack(kind: TrackKind, index = this.project.tracks.length): Track {
     const label = kind === 'video' ? 'VIDEO' : 'AUDIO';
     // Une piste insérée au milieu ne doit pas voler le nom d'une voisine.
     const taken = new Set(this.project.tracks.map((candidate) => candidate.name));

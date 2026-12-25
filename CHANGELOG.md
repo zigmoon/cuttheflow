@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [CUT THE FLOW 2 — studio web 2.7.8 / moteur 0.10.3] - 2026-12-25
+
+### 🐛 Corrigé — l'import ne pose plus le média sur la timeline tout seul
+
+Charger un nouveau média (bouton, glisser-déposer depuis le bureau, Ctrl+I)
+l'ajoutait immédiatement au montage au playhead, créant un clip — voire une
+piste — sans que l'utilisateur l'ait demandé. L'import rejoint désormais
+**seulement la médiathèque** ; le média s'insère ensuite quand on le décide :
+
+- clic sur la carte dans la médiathèque → inséré au playhead sur une piste
+  libre (ou une piste neuve si besoin), comme avant ;
+- glisser-déposer de la carte sur la timeline → posé à l'endroit du dépôt ;
+- le projet est sauvegardé dès l'import (la médiathèque survit au rechargement),
+  sans ajouter de clip.
+
+Textes ajustés : le message d'import dit « ajouté à la médiathèque », et
+l'infobulle d'une carte rappelle « cliquez pour insérer au playhead, ou glissez
+sur une piste ».
+
+Service worker : ctf2-v20.
+
+---
+
+## [CUT THE FLOW 2 — studio web 2.7.7 / moteur 0.10.3] - 2026-12-25
+
+### ✨ Ajouté — boutons « + » pour ajouter une piste sous les pistes
+
+Sous la dernière piste, dans la colonne des en-têtes de la timeline, deux
+boutons `+ Vidéo` et `+ Audio` ajoutent une piste vide du type choisi, sans
+avoir à remonter dans la barre d'outils (qui garde ses boutons « Video track »
+et « Audio track »). Le nom de la piste est numéroté comme avant (VIDEO 3,
+AUDIO 2…), la timeline se redessine aussitôt et l'ajout entre dans
+l'historique (annuler / rétablir).
+
+Service worker : ctf2-v19.
+
+---
+
 ## [CUT THE FLOW 2 — studio web 2.7.6 / moteur 0.10.3] - 2026-12-22
 
 ### 🐛 Corrigé — la coupe entre deux séquences faisait un noir et un stroboscope

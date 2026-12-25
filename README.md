@@ -96,10 +96,14 @@ executable. `cuttheflow doctor` reports what was found.
 ## What it does
 
 **Timeline**
-- as many video and audio tracks as you need
+- as many video and audio tracks as you need: the `+ Video` and `+ Audio` buttons
+  under the last track add one right where you are, as do the toolbar buttons
 - drag a clip **up or down to change track** — the target row highlights, and a
   track that cannot hold that clip is outlined instead of quietly losing it;
   `Alt + ↑/↓` does the same from the keyboard
+- importing a media only adds it to the library — nothing lands on the timeline
+  until you insert it: **click a card** to place it at the playhead, or **drag
+  it** onto a track
 - dropping a media places it **where you release it**: on the hovered track when
   it is free at that instant, otherwise on a new track at that row. A clip is
   never pushed after the last shot

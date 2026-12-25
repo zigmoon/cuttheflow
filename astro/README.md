@@ -118,8 +118,11 @@ Un `?api=http://127.0.0.1:7317` force le mode moteur.
   (≈ 0,5 s, plafond 2,5 s) et ne bloque jamais — un filet de sécurité le retire
   même si l'initialisation échoue ;
 - import par glisser-déposer (depuis le bureau, voile plein écran) ou sélecteur,
-  vignettes, métadonnées ; dédoublonnage par nom + taille ;
-- pistes vidéo et audio, insertion de texte, rectangles et ellipses ;
+  vignettes, métadonnées ; dédoublonnage par nom + taille ; l'import ne pose
+  rien sur la timeline : un clic sur une carte insère au playhead, ou un glisser
+  la dépose sur une piste ;
+- pistes vidéo et audio (boutons `+ Vidéo` / `+ Audio` sous la dernière piste et
+  boutons de la barre d'outils), insertion de texte, rectangles et ellipses ;
 - déplacement, rognage gauche/droit, accrochage (0 s, playhead, bords de clips) ;
 - **coupe au playhead** (bouton, `S`, ou ciseaux de la barre supérieure) ;
 - propriétés : nom, début, durée, départ source, volume, fondus, échelle,

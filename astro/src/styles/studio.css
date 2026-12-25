@@ -1874,6 +1874,46 @@ svg {
   gap: 6px;
 }
 
+.track-add-row {
+  display: flex;
+  gap: 6px;
+  padding: 8px 10px 12px;
+}
+
+.track-add {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.track-add svg {
+  width: 11px;
+  height: 11px;
+  flex: none;
+}
+
+.track-add:hover {
+  color: var(--text);
+  border-color: var(--text-dim);
+  background: var(--bg-hover);
+}
+
+.track-add:active {
+  background: var(--bg-raised);
+}
+
 .track-title {
   display: flex;
   align-items: center;

@@ -6,7 +6,7 @@
  * donc jamais un temps de montage.
  */
 
-import type { Clip, Media, Project, Track } from './state';import { t } from './i18n';
+import type { Clip, Media, Project, Track, TrackKind } from './state';import { t } from './i18n';
 import { waveformPeaks } from './api';
 import {
   MIN_CLIP_US,
@@ -44,6 +44,8 @@ export interface TimelineHost {
   ) => void;
   toggleTrackMute: (trackId: string) => void;
   setTrackVolume: (trackId: string, volume: number) => void;
+  /** Ajoute une piste vide en bas de la pile (bouton « + » des en-têtes). */
+  addTrack: (kind: TrackKind) => void;
   /** Zoom molette centré sur un instant : `offsetPx` = position du curseur dans la vue. */
   zoomTimeline: (factor: number, anchorUs: number, offsetPx: number) => void;
   toast: (message: string, kind?: 'info' | 'ok' | 'error') => void;
@@ -171,6 +173,23 @@ export class TimelineView {
         </div>
       `);
     }
+    // Boutons « + » sous la dernière piste : ajouter une piste là où on les
+    // voit, sans remonter dans la barre d'outils (qui garde ses propres
+    // boutons « Video track » / « Audio track »).
+    parts.push(`
+      <div class="track-add-row">
+        <button class="track-add" type="button" data-action="add-track" data-kind="video"
+                title="${escapeHtml(t('tl.addVideoTitle'))}"
+                aria-label="${escapeHtml(t('tl.addVideoTitle'))}">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-plus"></use></svg><span>${escapeHtml(t('tl.addVideoShort'))}</span>
+        </button>
+        <button class="track-add" type="button" data-action="add-track" data-kind="audio"
+                title="${escapeHtml(t('tl.addAudioTitle'))}"
+                aria-label="${escapeHtml(t('tl.addAudioTitle'))}">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-plus"></use></svg><span>${escapeHtml(t('tl.addAudioShort'))}</span>
+        </button>
+      </div>
+    `);
     this.headers.innerHTML = parts.join('');
   }
 
@@ -554,6 +573,11 @@ export class TimelineView {
 
     this.headers.addEventListener('click', (event) => {
       const target = event.target as HTMLElement;
+      const add = target.closest<HTMLElement>('[data-action="add-track"]');
+      if (add) {
+        this.host.addTrack(add.dataset.kind === 'audio' ? 'audio' : 'video');
+        return;
+      }
       const header = target.closest<HTMLElement>('.track-header');
       if (!header) return;
       const trackId = header.dataset.trackId;

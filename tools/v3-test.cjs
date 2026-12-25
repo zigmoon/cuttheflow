@@ -204,8 +204,8 @@ async function main() {
         await window.ctf.importFiles([new File([b], 'test.mp4', { type: 'video/mp4' })]);
         for (let i = 0; i < 40 && !window.ctf.project.media.length; i++) await new Promise(r => setTimeout(r, 250));
         const media = window.ctf.project.media[0];
-        // L'import pose déjà un clip : on repart d'une timeline propre pour que
-        // le test ne mesure qu'un seul clip.
+        // L'import ne pose plus de clip sur la timeline : le test l'insère
+        // explicitement pour ne mesurer qu'un seul clip.
         window.ctf.project.tracks.forEach(t => { t.clips.length = 0; });
         const track = window.ctf.project.tracks.find(t => t.kind === 'video');
         window.ctf.addMediaToTrack(media.id, track.id, 0);
@@ -216,7 +216,7 @@ async function main() {
         return { id: media.id, name: media.name, dur: media.duration_us, clip: clip.id, has_audio: media.has_audio, clips: window.ctf.project.tracks.reduce((n, t) => n + t.clips.length, 0) };
       })()
     `);
-    check('import vidéo + pose sur la piste', Boolean(imported && imported.clip) && imported.clips === 1, `${imported?.name} ${Math.round((imported?.dur || 0) / 1000)} ms, ${imported?.clips} clip`);
+    check('import vidéo (médiathèque) + insertion sur la piste', Boolean(imported && imported.clip) && imported.clips === 1, `${imported?.name} ${Math.round((imported?.dur || 0) / 1000)} ms, ${imported?.clips} clip`);
 
     // ── Forme d'onde ──────────────────────────────────────────────────
     const wave = await cdp.eval(`

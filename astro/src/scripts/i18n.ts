@@ -78,7 +78,10 @@ const STRINGS: Record<string, Entry> = {
   'media.rectTitle': { en: 'Add a rectangle (R)', fr: 'Ajouter un rectangle (R)' },
   'media.ellipse': { en: 'Ellipse', fr: 'Ellipse' },
   'media.ellipseTitle': { en: 'Add an ellipse (C)', fr: 'Ajouter une ellipse (C)' },
-  'media.cardTitle': { en: '{name} — drag onto the timeline', fr: '{name} — glissez sur la timeline' },
+  'media.cardTitle': {
+    en: '{name} — click to insert at the playhead, or drag onto a track',
+    fr: '{name} — cliquez pour insérer au playhead, ou glissez sur une piste',
+  },
   'media.remove': { en: 'Remove from library', fr: 'Supprimer de la médiathèque' },
   'media.lost': { en: 'source lost', fr: 'source perdue' },
   'media.lostHint': {
@@ -279,8 +282,10 @@ const STRINGS: Record<string, Entry> = {
   // ── Timeline ─────────────────────────────────────────────────────────
   'tl.addVideo': { en: 'Video track', fr: 'Piste vidéo' },
   'tl.addVideoTitle': { en: 'New video track', fr: 'Nouvelle piste vidéo' },
+  'tl.addVideoShort': { en: 'Video', fr: 'Vidéo' },
   'tl.addAudio': { en: 'Audio track', fr: 'Piste audio' },
   'tl.addAudioTitle': { en: 'New audio track', fr: 'Nouvelle piste audio' },
+  'tl.addAudioShort': { en: 'Audio', fr: 'Audio' },
   'tl.hint': { en: 'Drag media onto a track', fr: 'Glissez un média sur une piste' },
   'tl.zoomIn': { en: 'Zoom timeline in (+)', fr: 'Zoomer la timeline (+)' },
   'tl.zoomOut': { en: 'Zoom timeline out (−)', fr: 'Dézoomer la timeline (−)' },
@@ -529,7 +534,10 @@ const STRINGS: Record<string, Entry> = {
     en: 'Importing {name} — {percent} %',
     fr: 'Import de {name} — {percent} %',
   },
-  'toast.imported': { en: '{name} imported.', fr: '{name} importé.' },
+  'toast.imported': {
+    en: '{name} added to the library.',
+    fr: '{name} ajouté à la médiathèque.',
+  },
   'toast.importFailed': { en: 'Import failed: {error}', fr: 'Import impossible : {error}' },
   'toast.removeUsed': {
     en: '“{name}” is used on the timeline. Delete the media AND its clips?',
